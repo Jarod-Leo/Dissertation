@@ -1,0 +1,28 @@
+# Local/remote runtime artifacts
+.claude/
+.agents/
+.codex/
+wandb/
+vast-instances.json
+
+# Datasets and large generated artifacts
+data/
+**/*.zip
+**/*.npy
+**/*.npz
+**/*.pkl
+**/*.pt
+**/*.pth
+**/*.ckpt
+
+# Logs and generated experiment outputs
+experiments/logs/
+experiments/results/
+baselines/infogcn/results/
+baselines/infogcn/data/nturgbd_raw/
+baselines/infogcn/data/ntu/raw_data/
+baselines/infogcn/data/ntu/denoised_data/
+
+# Python caches
+__pycache__/
+*.py[cod]

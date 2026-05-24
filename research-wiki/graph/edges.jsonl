@@ -1,0 +1,4 @@
+{"from":"idea:diffusion_skeleton_repair","to":"gap:G1","type":"addresses_gap","evidence":"Targets robustness under missing joints, jitter, temporal gaps, and occlusion."}
+{"from":"idea:diffusion_skeleton_repair","to":"gap:G2","type":"addresses_gap","evidence":"Uses test-time repair before a frozen recognizer instead of retraining the recognizer."}
+{"from":"idea:diffusion_skeleton_repair","to":"gap:G3","type":"addresses_gap","evidence":"Experiment plan compares joint-space and feature-space repair."}
+{"from":"idea:diffusion_skeleton_repair","to":"gap:G4","type":"addresses_gap","evidence":"Uses uncertainty masks for selective, interpretable repair."}
