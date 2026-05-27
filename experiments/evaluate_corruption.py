@@ -178,8 +178,19 @@ def main():
                 results[f"{desc}_interpolation"] = {"accuracy": interp_acc, "time": interp_time}
                 print(f"  Interpolation Accuracy: {interp_acc:.4f} ({interp_time:.1f}s)")
 
-            # SG smoothing repair (for jitter) — skipped for now, too slow (~8s/batch)
-            # TODO: vectorize savgol_smoothing_repair to avoid nested Python loops
+            # SG smoothing repair (for jitter)
+            if corruption_type == "gaussian_jitter":
+                def repair_smooth(cfg=cfg):
+                    return lambda data, mask: savgol_smoothing_repair(data, mask)
+
+                print(f"  + Savitzky-Golay Smoothing...")
+                t0 = time.time()
+                smooth_acc, _, _ = run_inference(
+                    model, test_loader, corrupt_fn=make_corrupt(), repair_fn=repair_smooth()
+                )
+                smooth_time = time.time() - t0
+                results[f"{desc}_savgol"] = {"accuracy": smooth_acc, "time": smooth_time}
+                print(f"  SG Smoothing Accuracy: {smooth_acc:.4f} ({smooth_time:.1f}s)")
 
     # Summary table
     print("\n" + "=" * 80)

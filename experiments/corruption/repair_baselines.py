@@ -69,6 +69,8 @@ def savgol_smoothing_repair(
 
     for n in range(N):
         for m in range(M):
+            if not np.any(data[n, :, :, 0, m]):  # skip empty person
+                continue
             valid_frames = np.any(data[n, :, :, 0, m] != 0, axis=0)
             valid_idx = np.where(valid_frames)[0]
             if len(valid_idx) <= window_length:
@@ -78,14 +80,28 @@ def savgol_smoothing_repair(
                 wl -= 1
             if wl <= polyorder:
                 continue
-            for v in range(V):
-                for c in range(C):
-                    signal = data[n, c, valid_idx, v, m]
-                    if np.all(signal == 0):
+            x_valid = data[n, :, valid_idx, :, m].copy()  # (C, T_valid, V)
+            try:
+                smoothed[n, :, valid_idx, :, m] = savgol_filter(
+                    x_valid, wl, polyorder, axis=1
+                )
+            except ValueError:
+                # Per-joint fallback when axis=1 vectorization fails
+                for v in range(V):
+                    if not np.any(data[n, :, valid_idx, v, m]):
                         continue
-                    smoothed[n, c, valid_idx, v, m] = savgol_filter(
-                        signal, wl, polyorder
-                    )
+                    for c in range(C):
+                        signal = data[n, c, valid_idx, v, m].copy()
+                        _wl = min(wl, len(signal))
+                        if _wl <= polyorder:
+                            continue
+                        if _wl % 2 == 0:
+                            _wl -= 1
+                        if _wl <= polyorder:
+                            continue
+                        smoothed[n, c, valid_idx, v, m] = savgol_filter(
+                            signal, _wl, polyorder
+                        )
 
     return smoothed
 
