@@ -6,15 +6,15 @@ Uncertainty-Aware Diffusion Repair for Robust Skeleton-Based Human Action Recogn
 
 ## Problem Anchor
 
-Skeleton-based action recognition models perform well on curated benchmark skeletons, but real skeleton streams often contain missing joints, jitter, temporal gaps, and occlusion from depth sensors or pose estimators. The dissertation studies whether a diffusion-style repair module can recover action recognition accuracy under such corruptions without retraining the action classifier.
+Skeleton-based action recognition models perform well on curated benchmark skeletons, but real skeleton streams often contain missing joints, temporal gaps, body-part occlusion, object-style occlusion, and pose-estimation noise from depth sensors or upstream pose estimators. The dissertation studies whether a diffusion-style repair module can recover action recognition accuracy under these literature-grounded corruptions without requiring retraining of the downstream action classifier.
 
 ## Core Research Question
 
-Can a lightweight conditional diffusion model repair corrupted skeleton sequences at test time and improve robustness of frozen skeleton action recognizers under realistic joint-level and temporal corruptions?
+Can a lightweight conditional diffusion model repair corrupted skeleton sequences at test time and improve robustness of frozen skeleton action recognizers under inherited missing-frame, masked-joint, and occlusion protocols?
 
 ## Method Thesis
 
-Train a conditional diffusion denoiser on synthetically corrupted skeleton data, use uncertainty masks to focus repair on unreliable joints/frames, and attach the repair module before a frozen InfoGCN or CTR-GCN classifier.
+Train a conditional diffusion denoiser on corrupted-clean skeleton pairs generated from published corruption and masking protocols, use uncertainty masks to focus repair on unreliable joints or frames, and attach the repair module before frozen skeleton recognizers such as InfoGCN and CTR-GCN.
 
 ## Proposed Method
 
@@ -40,7 +40,7 @@ Optional second variant:
 2. Denoise intermediate latent feature `Z_corrupt`.
 3. Feed repaired feature `Z_repair` to the classifier head.
 
-This variant may be faster and easier to optimize, but joint-space repair is more interpretable.
+This variant may be faster and easier to optimize, but joint-space repair is more interpretable. It should remain optional unless it clearly improves robustness without weakening the main story.
 
 ### Uncertainty-Guided Partial Repair
 
@@ -48,7 +48,7 @@ Use `M` to preserve reliable observations:
 
 `X_repair = M * X_corrupt + (1 - M) * X_denoised`
 
-This avoids unnecessarily changing clean joints and gives a direct visualization of where repair occurs.
+This avoids unnecessarily changing clean joints and gives a direct visualization of where repair occurs. The mechanism claim is that selective repair should preserve clean and mild-corruption accuracy better than full generative repair.
 
 ### Training Objective
 
@@ -74,42 +74,69 @@ Final:
 
 ## Claimed Contributions
 
-1. A plug-and-play diffusion repair module for corrupted skeleton action recognition.
-2. A structured robustness benchmark for skeleton corruption: joint dropout, temporal occlusion, Gaussian jitter, and targeted joint perturbation.
-3. A controlled comparison of joint-space and feature-space diffusion repair.
-4. An uncertainty-guided selective repair mechanism with interpretable repair masks.
+1. A plug-and-play diffusion repair module for corrupted skeleton action recognition under frozen recognizers.
+2. A literature-grounded corruption evaluation protocol that implements prior missing-frame, masked-joint, body-part/object-occlusion, and pose-noise settings with fixed manifests. This is an evaluation commitment, not a claimed new dataset.
+3. An uncertainty-guided selective repair mechanism that preserves reliable joints/frames and reduces clean-accuracy damage compared with full-sequence repair.
+4. A controlled comparison against strong recognizer, retraining, classical repair, and learned non-diffusion repair baselines.
+
+## Evaluation Commitments
+
+The proposal is only credible if the experiments avoid weak or self-selected comparisons. The minimum evaluation commitment is:
+
+1. Use InfoGCN as the primary development recognizer because it is already reproduced in this workspace.
+2. Add CTR-GCN as the mandatory cross-recognizer validation.
+3. Attempt at least one modern or cross-architecture recognizer, preferably HD-GCN, BlockGCN, or PoseConv3D, if setup cost is manageable.
+4. Compare against no repair, interpolation/fill, temporal smoothing for jitter, corruption-aware recognizer retraining, and one learned non-diffusion repair baseline such as a denoising autoencoder or masked-autoencoder-style repair.
+5. Use inherited corruption protocols: FineTec-style temporal frame missing, SkeletonMAE/MAMP/PSTL-style skeleton masking, and published diverse occlusion settings for body-part or object-style occlusion.
+6. Include held-out mixed corruption without retuning to test whether the repair model overfits its own corruption generator.
 
 ## Scope Control
 
-The dissertation should not try to beat state of the art on clean NTU accuracy. Clean accuracy is only a sanity check. The core claim is robustness recovery under corruption.
+The dissertation should not try to beat state of the art on clean NTU accuracy. Clean accuracy is only a sanity check. The core claim is robustness recovery under inherited corruption protocols.
+
+The corruption protocol itself should not be framed as the main novelty. It should be presented as a reproducible stress-test suite built from published settings, with scripts, seeds, masks, severity definitions, and split files released for transparency.
+
+The strongest claim is not "diffusion is always the best defense." The intended claim is narrower: under frozen-recognizer deployment, uncertainty-aware diffusion repair can recover accuracy more effectively than classical repair and learned non-diffusion repair while preserving clean observations.
 
 ## Expected Results
 
 Primary expected pattern:
-- Under moderate and severe corruption, diffusion repair should outperform no repair and simple interpolation.
-- Clean accuracy should decrease minimally, ideally less than 0.5 percentage points.
-- Selective repair should outperform full-sequence repair on mild corruption because it avoids over-smoothing reliable joints.
+
+- Under moderate and severe temporal missing, joint masking, and body-part/object-style occlusion, diffusion repair should outperform no repair, interpolation/fill, smoothing, and a learned non-diffusion repair baseline.
+- Partial repair should reduce clean accuracy drop compared with full-sequence repair, ideally keeping clean degradation below 1 percentage point.
+- Robust retraining may be strong when retraining is allowed; if so, the paper should report it honestly and distinguish plug-and-play frozen repair from retrainable defenses.
+- The best repair variant should transfer from InfoGCN to CTR-GCN on selected medium/high corruptions.
+- Held-out mixed corruption should show at least partial generalization; if it fails, the paper should narrow the claim to protocol-specific repair.
 
 ## Main Risks
 
 1. Diffusion repair may oversmooth fine-grained motion.
-   - Mitigation: add velocity loss and limit repair to low-confidence joints.
+   - Mitigation: add velocity loss, limit repair to low-confidence joints, and report velocity error.
 
 2. Training full diffusion on NTU RGB+D 120 may be slow.
    - Mitigation: start with NTU RGB+D 60 and use a small temporal U-Net or ST-GCN-style denoiser.
 
 3. Gains may be similar to interpolation under simple dropout.
-   - Mitigation: include temporal block occlusion and structured body-part dropout, where interpolation is weaker.
+   - Mitigation: include temporal block occlusion and structured body-part/object-style occlusion, where interpolation is weaker.
 
 4. Classifier may be sensitive to distribution shift from generated skeletons.
-   - Mitigation: report clean accuracy after repair and include partial repair ablation.
+   - Mitigation: report clean accuracy after repair and include full-vs-partial repair ablations.
+
+5. Baseline strength may be insufficient for a convincing dissertation or paper.
+   - Mitigation: include CTR-GCN as mandatory validation, attempt HD-GCN/BlockGCN/PoseConv3D if feasible, and include robust retraining plus one learned non-diffusion repair baseline.
+
+6. Corruption choices may look arbitrary or self-designed.
+   - Mitigation: tie every main corruption family to a published protocol, save fixed manifests, and move weakly sourced perturbations to diagnostic or appendix analysis.
+
+7. Temporal completion methods may outperform diffusion on missing-frame-only settings.
+   - Mitigation: include a FineTec-style temporal completion comparator when feasible and claim broader corruption coverage only if spatial and occlusion results support it.
 
 ## Dissertation Narrative
 
 The narrative should be framed as robustness and repair, not as generic data augmentation:
 
 1. Skeleton recognition is promising but fragile under pose corruption.
-2. Diffusion models are good conditional denoisers/inpainters.
-3. Existing skeleton diffusion work mainly augments training data or aligns text and skeleton features.
-4. This dissertation studies test-time repair as a deployable robustness layer.
-5. The contribution is measured by robustness curves, corruption generalization, and repair interpretability.
+2. Published robustness and masking protocols expose missing-frame, missing-joint, and occlusion failures that clean NTU accuracy does not reveal.
+3. Diffusion models are natural conditional denoisers/inpainters, but the paper must prove they are useful beyond classical interpolation, robust retraining, and masked reconstruction.
+4. This dissertation studies test-time repair as a deployable robustness layer for frozen skeleton recognizers.
+5. The contribution is measured by robustness curves, held-out corruption generalization, cross-recognizer transfer, clean-accuracy preservation, and interpretable repair masks.

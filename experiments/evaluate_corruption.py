@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Evaluate InfoGCN under skeleton corruptions and repair baselines.
 
-Usage:
+Supports two modes:
+  1. On-the-fly corruption generation (legacy, for quick tests)
+  2. Manifest-based evaluation (Block 0+, uses pre-computed corruption masks)
+
+Usage (manifest mode, preferred):
     python evaluate_corruption.py \\
         --weights best_model.pt \\
         --data_path data/ntu/NTU60_CS_aligned.npz \\
+        --manifest_dir experiments/manifests \\
         --dataset ntu --num_class 60 \\
         --num_point 25 --num_person 2 \\
         --n_heads 3 --k 1 --z_prior_gain 3 \\
@@ -13,10 +18,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from collections import OrderedDict
 from pathlib import Path
+from typing import Dict, Optional
 
 import numpy as np
 import torch
@@ -63,19 +70,51 @@ def load_model(weights_path: str, args: argparse.Namespace) -> InfoGCN:
     return model
 
 
-def run_inference(model, data_loader, corrupt_fn=None, repair_fn=None):
+def load_manifest_masks(manifest_dir: str) -> Dict[str, np.ndarray]:
+    """Load all pre-computed corruption masks from a manifest directory.
+
+    Returns:
+        Dict[name] -> mask array of shape (N, 1, T, V, M)
+    """
+    manifest_dir = Path(manifest_dir)
+    masks: Dict[str, np.ndarray] = {}
+
+    for npz_path in sorted(manifest_dir.glob("*.npz")):
+        name = npz_path.stem  # e.g. "temporal_occlusion_low"
+        data = np.load(npz_path)
+        masks[name] = data["mask"]
+        print(f"  Loaded manifest: {name}  shape={masks[name].shape}")
+
+    return masks
+
+
+def run_inference(
+    model,
+    data_loader,
+    corrupt_fn=None,
+    repair_fn=None,
+    precomputed_mask: Optional[np.ndarray] = None,
+):
     """Run inference and return accuracy.
 
-    data: (N, C, T, V, M) from Feeder, C=3, T=padded, V=25, M=2
+    When precomputed_mask is provided, it is used instead of corrupt_fn.
+    Mask shape: (N_total, 1, T, V, M)
     """
     all_scores = []
     all_labels = []
+    sample_offset = 0
+
     for data, label, _ in tqdm(data_loader, desc="Inference"):
         data = data.float().cuda()
         label = label.long().cuda()
         N, C, T, V, M = data.shape
 
-        if corrupt_fn is not None:
+        if precomputed_mask is not None:
+            mask_batch = precomputed_mask[sample_offset : sample_offset + N]
+            mask_batch = torch.from_numpy(mask_batch).float().cuda()
+            data = data * mask_batch
+            sample_offset += N
+        elif corrupt_fn is not None:
             data_np = data.cpu().numpy()
             corrupted_np, mask = corrupt_fn(data_np)
             if repair_fn is not None:
@@ -96,10 +135,167 @@ def run_inference(model, data_loader, corrupt_fn=None, repair_fn=None):
     return float(accuracy), scores, labels
 
 
+def evaluate_manifest_mode(args, model, test_loader, masks):
+    """Evaluate using pre-computed manifest masks."""
+    results = {}
+
+    # Clean baseline
+    print("\n=== Clean Evaluation ===")
+    t0 = time.time()
+    clean_acc, _, _ = run_inference(model, test_loader)
+    clean_time = time.time() - t0
+    results["clean"] = {"accuracy": clean_acc, "time": clean_time}
+    print(f"Clean Accuracy: {clean_acc:.4f} ({clean_time:.1f}s)")
+
+    # Corrupted (no repair)
+    for corruption_type in CORRUPTION_TYPES:
+        for severity in SEVERITIES:
+            desc = f"{corruption_type}_{severity}"
+
+            # No repair
+            mask_name = desc
+            if mask_name not in masks:
+                print(f"\n=== {desc} — SKIP (no manifest) ===")
+                continue
+            print(f"\n=== {desc} (no repair) ===")
+            t0 = time.time()
+            corr_acc, _, _ = run_inference(
+                model, test_loader, precomputed_mask=masks[mask_name]
+            )
+            corr_time = time.time() - t0
+            results[f"{desc}_no_repair"] = {"accuracy": corr_acc, "time": corr_time}
+            print(f"  Corrupted Accuracy: {corr_acc:.4f} ({corr_time:.1f}s)")
+
+    # Repair baselines
+    for corruption_type in CORRUPTION_TYPES:
+        for severity in SEVERITIES:
+            desc = f"{corruption_type}_{severity}"
+            mask_name = desc
+            if mask_name not in masks:
+                continue
+
+            cfg = CorruptionConfig(
+                corruption_type=corruption_type, severity=severity, seed=args.seed
+            )
+
+            # Linear interpolation (only for dropout/occlusion types)
+            if corruption_type in ("random_joint_dropout", "temporal_occlusion", "body_part_dropout"):
+                def repair_linear():
+                    return lambda data, mask: linear_interpolation_repair(data, mask)
+
+                print(f"\n=== {desc} + Linear Interpolation ===")
+                # Apply corruption on-the-fly and repair (since repair needs the corrupted data)
+                def make_corrupt():
+                    return lambda data: apply_corruption(data, cfg)
+
+                t0 = time.time()
+                interp_acc, _, _ = run_inference(
+                    model, test_loader,
+                    corrupt_fn=make_corrupt(),
+                    repair_fn=repair_linear(),
+                )
+                interp_time = time.time() - t0
+                results[f"{desc}_interpolation"] = {"accuracy": interp_acc, "time": interp_time}
+                print(f"  Interpolation Accuracy: {interp_acc:.4f} ({interp_time:.1f}s)")
+
+            # SG smoothing (only for jitter)
+            if corruption_type == "gaussian_jitter":
+                def repair_smooth():
+                    return lambda data, mask: savgol_smoothing_repair(data, mask)
+
+                print(f"\n=== {desc} + Savitzky-Golay Smoothing ===")
+                def make_corrupt():
+                    return lambda data: apply_corruption(data, cfg)
+
+                t0 = time.time()
+                smooth_acc, _, _ = run_inference(
+                    model, test_loader,
+                    corrupt_fn=make_corrupt(),
+                    repair_fn=repair_smooth(),
+                )
+                smooth_time = time.time() - t0
+                results[f"{desc}_savgol"] = {"accuracy": smooth_acc, "time": smooth_time}
+                print(f"  SG Smoothing Accuracy: {smooth_acc:.4f} ({smooth_time:.1f}s)")
+
+    return results
+
+
+def evaluate_legacy_mode(args, model, test_loader):
+    """Evaluate using on-the-fly corruption generation (original approach)."""
+    results = {}
+
+    # Clean baseline
+    print("\n=== Clean Evaluation ===")
+    t0 = time.time()
+    clean_acc, _, _ = run_inference(model, test_loader)
+    clean_time = time.time() - t0
+    results["clean"] = {"accuracy": clean_acc, "time": clean_time}
+    print(f"Clean Accuracy: {clean_acc:.4f} ({clean_time:.1f}s)")
+
+    for corruption_type in CORRUPTION_TYPES:
+        for severity in SEVERITIES:
+            cfg = CorruptionConfig(
+                corruption_type=corruption_type, severity=severity, seed=args.seed
+            )
+            desc = f"{corruption_type}_{severity}"
+
+            def make_corrupt(cfg=cfg):
+                return lambda data: apply_corruption(data, cfg)
+
+            # Corrupted only
+            print(f"\n=== {desc} (no repair) ===")
+            t0 = time.time()
+            corr_acc, _, _ = run_inference(model, test_loader, corrupt_fn=make_corrupt())
+            corr_time = time.time() - t0
+            results[f"{desc}_no_repair"] = {"accuracy": corr_acc, "time": corr_time}
+            print(f"  Corrupted Accuracy: {corr_acc:.4f} ({corr_time:.1f}s)")
+
+            # Linear interpolation repair
+            if corruption_type in ("random_joint_dropout", "temporal_occlusion", "body_part_dropout"):
+                def repair_linear(cfg=cfg):
+                    return lambda data, mask: linear_interpolation_repair(data, mask)
+
+                print(f"  + Linear Interpolation...")
+                t0 = time.time()
+                interp_acc, _, _ = run_inference(
+                    model, test_loader, corrupt_fn=make_corrupt(), repair_fn=repair_linear()
+                )
+                interp_time = time.time() - t0
+                results[f"{desc}_interpolation"] = {"accuracy": interp_acc, "time": interp_time}
+                print(f"  Interpolation Accuracy: {interp_acc:.4f} ({interp_time:.1f}s)")
+
+            # SG smoothing repair
+            if corruption_type == "gaussian_jitter":
+                def repair_smooth(cfg=cfg):
+                    return lambda data, mask: savgol_smoothing_repair(data, mask)
+
+                print(f"  + Savitzky-Golay Smoothing...")
+                t0 = time.time()
+                smooth_acc, _, _ = run_inference(
+                    model, test_loader, corrupt_fn=make_corrupt(), repair_fn=repair_smooth()
+                )
+                smooth_time = time.time() - t0
+                results[f"{desc}_savgol"] = {"accuracy": smooth_acc, "time": smooth_time}
+                print(f"  SG Smoothing Accuracy: {smooth_acc:.4f} ({smooth_time:.1f}s)")
+
+    return results
+
+
+def print_summary(results):
+    print("\n" + "=" * 80)
+    print("RESULTS SUMMARY")
+    print("=" * 80)
+    print(f"{'Condition':<45} {'Top-1 Acc':>10} {'Time (s)':>10}")
+    print("-" * 65)
+    for name, res in results.items():
+        print(f"{name:<45} {res['accuracy']:>10.4f} {res['time']:>10.1f}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--weights", required=True)
     parser.add_argument("--data_path", required=True)
+    parser.add_argument("--manifest_dir", default=None, help="Path to pre-computed manifests")
     parser.add_argument("--dataset", default="ntu")
     parser.add_argument("--num_class", type=int, default=60)
     parser.add_argument("--num_point", type=int, default=25)
@@ -134,75 +330,16 @@ def main():
     )
     print(f"Test samples: {len(test_set)}")
 
-    results = {}
+    if args.manifest_dir:
+        print(f"\nLoading manifests from {args.manifest_dir}")
+        masks = load_manifest_masks(args.manifest_dir)
+        results = evaluate_manifest_mode(args, model, test_loader, masks)
+    else:
+        results = evaluate_legacy_mode(args, model, test_loader)
 
-    # Clean baseline
-    print("\n=== Clean Evaluation ===")
-    t0 = time.time()
-    clean_acc, _, _ = run_inference(model, test_loader)
-    clean_time = time.time() - t0
-    results["clean"] = {"accuracy": clean_acc, "time": clean_time}
-    print(f"Clean Accuracy: {clean_acc:.4f} ({clean_time:.1f}s)")
-
-    # Corrupted (no repair) and Repair baselines
-    for corruption_type in CORRUPTION_TYPES:
-        for severity in SEVERITIES:
-            cfg = CorruptionConfig(
-                corruption_type=corruption_type, severity=severity, seed=args.seed
-            )
-            param = cfg.get_param()
-            desc = f"{corruption_type}_{severity}"
-
-            def make_corrupt(cfg=cfg):
-                return lambda data: apply_corruption(data, cfg)
-
-            # Corrupted only (no repair)
-            print(f"\n=== {desc} (no repair) ===")
-            t0 = time.time()
-            corr_acc, _, _ = run_inference(model, test_loader, corrupt_fn=make_corrupt())
-            corr_time = time.time() - t0
-            results[f"{desc}_no_repair"] = {"accuracy": corr_acc, "time": corr_time}
-            print(f"  Corrupted Accuracy: {corr_acc:.4f} ({corr_time:.1f}s)")
-
-            # Linear interpolation repair (for dropout/occlusion types)
-            if corruption_type in ("random_joint_dropout", "temporal_occlusion", "body_part_dropout"):
-                def repair_linear(cfg=cfg):
-                    return lambda data, mask: linear_interpolation_repair(data, mask)
-
-                print(f"  + Linear Interpolation...")
-                t0 = time.time()
-                interp_acc, _, _ = run_inference(
-                    model, test_loader, corrupt_fn=make_corrupt(), repair_fn=repair_linear()
-                )
-                interp_time = time.time() - t0
-                results[f"{desc}_interpolation"] = {"accuracy": interp_acc, "time": interp_time}
-                print(f"  Interpolation Accuracy: {interp_acc:.4f} ({interp_time:.1f}s)")
-
-            # SG smoothing repair (for jitter)
-            if corruption_type == "gaussian_jitter":
-                def repair_smooth(cfg=cfg):
-                    return lambda data, mask: savgol_smoothing_repair(data, mask)
-
-                print(f"  + Savitzky-Golay Smoothing...")
-                t0 = time.time()
-                smooth_acc, _, _ = run_inference(
-                    model, test_loader, corrupt_fn=make_corrupt(), repair_fn=repair_smooth()
-                )
-                smooth_time = time.time() - t0
-                results[f"{desc}_savgol"] = {"accuracy": smooth_acc, "time": smooth_time}
-                print(f"  SG Smoothing Accuracy: {smooth_acc:.4f} ({smooth_time:.1f}s)")
-
-    # Summary table
-    print("\n" + "=" * 80)
-    print("RESULTS SUMMARY")
-    print("=" * 80)
-    print(f"{'Condition':<45} {'Top-1 Acc':>10} {'Time (s)':>10}")
-    print("-" * 65)
-    for name, res in results.items():
-        print(f"{name:<45} {res['accuracy']:>10.4f} {res['time']:>10.1f}")
+    print_summary(results)
 
     if args.output:
-        import json
         with open(args.output, "w") as f:
             json.dump(results, f, indent=2)
         print(f"\nResults saved to {args.output}")

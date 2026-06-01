@@ -2,52 +2,40 @@
 
 ## Current Status
 
-Planning complete. A local synthetic smoke experiment has been run to validate the corruption/repair/evaluation pipeline. InfoGCN/NTU60 A1 is active on Vast.ai and is currently in raw skeleton preprocessing before GPU training begins.
+Plan revised on 2026-05-27 after literature audit. The next step is no longer "start diffusion immediately"; first rebuild corruption manifests from cited protocols and add stronger baseline families.
 
-## Completed Smoke Runs
-
-| ID | Date | Script | Output | Result |
-|---|---|---|---|---|
-| S1 | 2026-05-24 | `experiments/scripts/synthetic_skeleton_repair_smoke.py` | `experiments/results/synthetic_skeleton_repair_smoke_latest.csv` | Pipeline executes end-to-end; synthetic task is too easy for dissertation evidence because interpolation reaches 1.000 Top-1 on dropout/occlusion cases. |
-
-Notes:
-- Local CUDA access is blocked by the OS and local Python lacks `torch`, `numpy`, and `sklearn`.
-- InfoGCN code is available at `baselines/infogcn`.
-- NTU60 skeleton data is available locally under `data/nturgb+d_skeletons`.
-- Vast.ai CLI is authenticated. Active instance state is tracked in `vast-instances.json`.
-- Deployment script prepared: `experiments/scripts/run_infogcn_ntu60_cs_vast.sh`.
-
-## Vast.ai Deployment Attempts
-
-| Date | Instance | GPU | Outcome |
-|---|---|---|---|
-| 2026-05-24 | `37568245` | RTX 3090 | Destroyed; host stayed in image/onstart loading and SSH never opened. |
-| 2026-05-24 | `37568839` | RTX 3090 | Destroyed; same host stayed in image loading and SSH never opened. |
-| 2026-05-24 | `37569197` | Tesla V100 32GB | Destroyed; instance reached running, but SSH failed with `Permission denied (publickey)`. Upload SSH public key to Vast.ai before recreating. |
-| 2026-05-24 | `37579765` | RTX A6000 48GB | Running. SSH verified, dataset found at `/workspace/nturgbd_skeletons_s001_to_s017.zip`, InfoGCN run launched in screen `infogcn_ntu60_cs`. Current stage: NTU60 raw skeleton preprocessing. |
-
-## Active Runs
-
-| ID | Instance | Screen | Log | Stage |
-|---|---|---|---|---|
-| A1 | `37579765` | `infogcn_ntu60_cs` | `/workspace/Disssertation_v2/experiments/logs/infogcn_ntu60_cs.log` | 2026-05-24 11:16: **TRAINING STARTED** — GPU 95%, fp16, BS=128, 1.56M params, 110 epochs. Bugs fixed: missing einops/matplotlib, numpy compat, A_vector dtype. |
+Completed prior state:
+- InfoGCN NTU60 cross-subject clean accuracy: 90.65%.
+- Simple baselines: interpolation helps temporal occlusion, Savitzky-Golay smoothing helps jitter, neither solves spatial joint/body-part dropout.
+- Vast.ai deployment was previously functional after SSH setup; current instance state should be rechecked before launching new runs.
 
 ## Planned Runs
 
-| ID | Dataset | Recognizer | Repair | Corruption | Status |
-|---|---|---|---|---|---|
-| A1 | NTU60 | InfoGCN | None | Clean | pending |
-| A2 | NTU60 | InfoGCN | None | All corruptions | pending |
-| B1 | NTU60 | InfoGCN | Interpolation | Dropout / occlusion | pending |
-| B2 | NTU60 | InfoGCN | Smoothing | Jitter | pending |
-| C1 | NTU60 | InfoGCN | Joint diffusion | All corruptions | pending |
-| D1 | NTU60 | InfoGCN | Partial joint diffusion | All corruptions | pending |
-| E1 | NTU60 | InfoGCN | Feature diffusion | All corruptions | optional |
-| E2 | NW-UCLA or NTU120 | InfoGCN or CTR-GCN | Best repair | All corruptions | optional |
+| Run ID | Milestone | Purpose | System / Variant | Split | Metrics | Priority | Status | Notes |
+|---|---|---|---|---|---|---|---|---|
+| R000 | M0 | Audit corruption protocol sources | scripts + visualizations | NTU60 CS | mask stats, visual audit | MUST | TODO | Map temporal, joint, body-part, jitter, mixed corruptions to cited sources |
+| R001 | M0 | Generate fixed corruption manifests | no model | NTU60 CS train/val/test | manifest checksum | MUST | TODO | Save masks/tensors once and reuse everywhere |
+| R010 | M1 | Reconfirm clean recognizer | InfoGCN | NTU60 CS | Top-1 | MUST | DONE | 90.65% clean |
+| R011 | M1 | No-repair lower bound | frozen InfoGCN | NTU60 CS | Top-1, AUC | MUST | PARTIAL | Re-run after new manifests |
+| R012 | M1 | Classical temporal repair | interpolation / nearest fill | NTU60 CS | Top-1, recon, velocity | MUST | PARTIAL | Re-run after new manifests |
+| R013 | M1 | Classical jitter repair | SG / moving average | NTU60 CS | Top-1, runtime | MUST | PARTIAL | Diagnostic only unless sourced strongly |
+| R014 | M1 | Strong simple alternative | corruption-aware InfoGCN retraining | NTU60 CS | Top-1, AUC, clean drop | MUST | TODO | Required before diffusion claim |
+| R015 | M1 | Learned non-diffusion repair | DAE or SkeletonMAE-style reconstruction | NTU60 CS | Top-1, recon, velocity | MUST | TODO | Controls for learned repair without diffusion |
+| R016 | M1 | Masked motion repair proxy | MAMP-style objective or lightweight proxy | NTU60 CS | Top-1, velocity | SHOULD | TODO | Add if implementation cost is acceptable |
+| R020 | M2 | Main diffusion repair | joint-space diffusion | NTU60 CS | Top-1, AUC, clean drop | MUST | TODO | Train only on declared train corruptions |
+| R021 | M2 | Selective repair | uncertainty-guided partial diffusion | NTU60 CS | Top-1, clean drop | MUST | TODO | Compare oracle mask and heuristic mask |
+| R022 | M2 | Held-out mixed test | best repairs | NTU60 CS | Top-1, AUC | MUST | TODO | No retuning on mixed corruption |
+| R030 | M3 | Cross-recognizer validation | CTR-GCN frozen classifier | NTU60 CS | Top-1, recovery rate | MUST | TODO | Minimum evidence for plug-and-play claim |
+| R031 | M3 | Modern recognizer validation | HD-GCN or BlockGCN | NTU60 CS | Top-1, recovery rate | SHOULD | TODO | Use only if repo setup is manageable |
+| R032 | M3 | Cross-architecture validation | PoseConv3D | NTU60 CS | Top-1, recovery rate | SHOULD | TODO | Valuable for pose-noise robustness |
+| R040 | M4 | Temporal completion comparator | FineTec-style completion or proxy | NTU60 CS | Top-1, recon, velocity | SHOULD | TODO | Limited to 25/50/75% frame missing |
+| R050 | M5 | Mechanism ablation | full vs partial, velocity loss, steps | NTU60 CS | Top-1, clean drop, runtime | MUST | TODO | Reduced representative corruption set |
+| R060 | M6 | Secondary validation | best method on NTU120 or NW-UCLA | secondary split | Top-1, AUC | NICE | TODO | Run after main tables stabilize |
 
 ## Decision Gates
 
-1. If baseline reproduction fails, switch to a smaller stable repo or use preprocessed data from CTR-GCN format.
-2. If diffusion is slow, reduce sequence length and denoising steps before changing the research question.
-3. If diffusion does not beat interpolation on random dropout, prioritize temporal occlusion and body-part dropout.
-4. If clean accuracy drops, use partial repair and lower denoising strength.
+1. If a corruption cannot be traced to a cited protocol, it becomes diagnostic rather than main-table evidence.
+2. If robust retraining beats diffusion, frame diffusion as plug-and-play frozen-classifier repair and report retraining honestly as the strongest retrainable baseline.
+3. If CTR-GCN transfer fails, do not claim recognizer-agnostic repair.
+4. If FineTec-style temporal completion wins on frame missing, keep diffusion's claim limited to broader corruption coverage only if spatial/body-part results support it.
+5. If partial repair does not preserve clean accuracy better than full repair, remove the uncertainty-guided mechanism claim.

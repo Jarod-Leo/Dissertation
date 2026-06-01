@@ -36,9 +36,10 @@ class CorruptionConfig:
             ("random_joint_dropout", "low"): 0.10,
             ("random_joint_dropout", "medium"): 0.25,
             ("random_joint_dropout", "high"): 0.40,
-            ("temporal_occlusion", "low"): 0.10,
-            ("temporal_occlusion", "medium"): 0.25,
-            ("temporal_occlusion", "high"): 0.40,
+            # FineTec (AAAI 2026) temporal frame missing convention
+            ("temporal_occlusion", "low"): 0.25,
+            ("temporal_occlusion", "medium"): 0.50,
+            ("temporal_occlusion", "high"): 0.75,
             ("body_part_dropout", "low"): 1.0,
             ("body_part_dropout", "medium"): 2.0,
             ("body_part_dropout", "high"): 3.0,
@@ -105,7 +106,10 @@ def random_joint_dropout(
 def temporal_occlusion(
     data: np.ndarray, ratio: float, rng: np.random.RandomState
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Mask contiguous frame windows.
+    """Mask frames following FineTec-style protocol.
+
+    Uses a mix of random frame drops (80% of samples) and contiguous block
+    occlusion (20% of samples) to cover both real-world failure modes.
 
     data shape: (N, C, T, V, M)
     """
@@ -118,14 +122,18 @@ def temporal_occlusion(
         )[0]
         if len(valid_frames) == 0:
             continue
-        t_valid = len(valid_frames)
-        window_len = max(1, int(t_valid * ratio))
-        start = rng.randint(0, max(1, t_valid - window_len))
-        t_start = valid_frames[start]
-        t_end = min(T, valid_frames[min(start + window_len, t_valid - 1)] + 1)
+        n_drop = max(1, int(len(valid_frames) * ratio))
 
-        data[n, :, t_start:t_end, :, :] = 0.0
-        mask[n, :, t_start:t_end, :, :] = 0.0
+        if rng.rand() < 0.8:
+            # Random frame drops
+            drop_idx = rng.choice(valid_frames, size=n_drop, replace=False)
+        else:
+            # Contiguous block occlusion
+            start = rng.randint(0, max(1, len(valid_frames) - n_drop))
+            drop_idx = valid_frames[start : start + n_drop]
+
+        data[n, :, drop_idx, :, :] = 0.0
+        mask[n, :, drop_idx, :, :] = 0.0
 
     return data.copy(), mask
 
